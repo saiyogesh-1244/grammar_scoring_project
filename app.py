@@ -11,9 +11,13 @@ import time
 from pathlib import Path
 from dotenv import load_dotenv
 from google import genai
+from google.genai import types
 from faster_whisper import WhisperModel
 
-# Project paths
+# --------------------------------------------------
+# PROJECT PATHS
+# --------------------------------------------------
+
 BASE_DIR = Path(__file__).parent
 sys.path.insert(0, str(BASE_DIR / "src"))
 
@@ -21,7 +25,12 @@ from grammar_scoring_engine import GrammarScoringModel, AudioDataset
 
 load_dotenv(BASE_DIR / ".env")
 
-# Streamlit configuration
+MODEL_PATH = BASE_DIR / "best_model.pth"
+
+# --------------------------------------------------
+# STREAMLIT CONFIGURATION
+# --------------------------------------------------
+
 st.set_page_config(
     page_title="Multilingual Grammar Scoring AI",
     page_icon="🎤",
@@ -36,12 +45,13 @@ st.write(
     "and receive corrections."
 )
 
-MODEL_PATH = BASE_DIR / "best_model.pth"
+# --------------------------------------------------
+# LOAD WHISPER MODEL
+# --------------------------------------------------
 
-
-# Load Whisper
 @st.cache_resource
 def load_whisper():
+
     return WhisperModel(
         "tiny",
         device="cpu",
@@ -49,10 +59,21 @@ def load_whisper():
     )
 
 
-# Load existing scoring model
+# --------------------------------------------------
+# LOAD GRAMMAR SCORING MODEL
+# --------------------------------------------------
+
 @st.cache_resource
 def load_model():
-    model = GrammarScoringModel(input_channels=32)
+
+    if not MODEL_PATH.exists():
+        raise FileNotFoundError(
+            f"Model file not found: {MODEL_PATH}"
+        )
+
+    model = GrammarScoringModel(
+        input_channels=32
+    )
 
     checkpoint = torch.load(
         MODEL_PATH,
@@ -65,17 +86,26 @@ def load_model():
     return model
 
 
-# Gemini multilingual grammar correction
+# --------------------------------------------------
+# GEMINI GRAMMAR CORRECTION
+# --------------------------------------------------
+
 def correct_grammar(text, language_code):
 
     api_key = os.getenv("GEMINI_API_KEY")
 
     if not api_key:
         raise ValueError(
-            "Gemini API key not found. Check your .env file."
+            "Gemini API key not found. "
+            "Please check your .env file."
         )
 
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            timeout=300000
+        )
+    )
 
     prompt = f"""
 You are a professional multilingual grammar teacher.
@@ -88,7 +118,7 @@ Original transcription:
 {text}
 
 Tasks:
-1. Identify the important grammar mistakes.
+1. Identify important grammar mistakes.
 2. Correct the text in the SAME language.
 3. Do not translate the corrected text.
 4. Explain mistakes briefly in English.
@@ -117,11 +147,9 @@ Explain the mistakes in simple English.
             response = client.models.generate_content(
                 model="gemini-3.8-flash",
                 contents=prompt,
-                config={
-                    "http_options": {
-                        "timeout": 180000
-                    }
-                }
+                config=types.GenerateContentConfig(
+                    max_output_tokens=350
+                )
             )
 
             if not response.text:
@@ -134,16 +162,17 @@ Explain the mistakes in simple English.
         except Exception as e:
 
             last_error = e
+
             error_message = str(e).upper()
 
             is_temporary_error = (
-    "503" in error_message
-    or "UNAVAILABLE" in error_message
-    or "429" in error_message
-    or "RESOURCE_EXHAUSTED" in error_message
-    or "504" in error_message
-    or "DEADLINE_EXCEEDED" in error_message
-)
+                "503" in error_message
+                or "UNAVAILABLE" in error_message
+                or "429" in error_message
+                or "RESOURCE_EXHAUSTED" in error_message
+                or "504" in error_message
+                or "DEADLINE_EXCEEDED" in error_message
+            )
 
             if is_temporary_error and attempt < 2:
 
@@ -160,11 +189,18 @@ Explain the mistakes in simple English.
                 break
 
     raise RuntimeError(
-        f"Gemini grammar checking failed after retries: {last_error}"
+        f"Gemini grammar checking failed after retries: "
+        f"{last_error}"
     )
 
+    # Client cleanup
+    client.close()
 
-# Audio upload
+
+# --------------------------------------------------
+# AUDIO UPLOAD
+# --------------------------------------------------
+
 audio_file = st.file_uploader(
     "Upload your audio recording",
     type=["wav", "mp3", "m4a"]
@@ -174,22 +210,34 @@ if audio_file is not None:
 
     st.audio(audio_file)
 
-    if st.button("Analyse Audio", type="primary"):
+    if st.button(
+        "Analyse Audio",
+        type="primary"
+    ):
 
         temp_path = None
 
         try:
 
-            # Save uploaded audio temporarily
+            # --------------------------------------
+            # SAVE AUDIO TEMPORARILY
+            # --------------------------------------
+
             with tempfile.NamedTemporaryFile(
                 delete=False,
                 suffix=Path(audio_file.name).suffix
             ) as temp_file:
 
-                temp_file.write(audio_file.getvalue())
+                temp_file.write(
+                    audio_file.getvalue()
+                )
+
                 temp_path = Path(temp_file.name)
 
-            # Speech recognition
+            # --------------------------------------
+            # SPEECH RECOGNITION
+            # --------------------------------------
+
             with st.spinner(
                 "Detecting language and transcribing audio..."
             ):
@@ -208,14 +256,21 @@ if audio_file is not None:
 
             if not transcription:
 
-                st.error("No speech detected in this audio.")
+                st.error(
+                    "No speech detected in this audio."
+                )
 
             else:
 
-                # Automatic language detection
+                # ----------------------------------
+                # LANGUAGE DETECTION
+                # ----------------------------------
+
                 language_code = info.language
 
-                st.subheader("1. Language Detection")
+                st.subheader(
+                    "1. Language Detection"
+                )
 
                 st.success(
                     f"Detected language: {language_code}"
@@ -227,16 +282,26 @@ if audio_file is not None:
                 )
 
                 if info.language_probability < 0.60:
+
                     st.warning(
                         "Language detection confidence is low. "
                         "Please verify the detected language."
                     )
 
-                # Original transcription
-                st.subheader("2. Original Transcription")
+                # ----------------------------------
+                # ORIGINAL TRANSCRIPTION
+                # ----------------------------------
+
+                st.subheader(
+                    "2. Original Transcription"
+                )
+
                 st.write(transcription)
 
-                # Grammar correction
+                # ----------------------------------
+                # GEMINI GRAMMAR CORRECTION
+                # ----------------------------------
+
                 with st.spinner(
                     "Checking grammar using Gemini AI..."
                 ):
@@ -246,11 +311,19 @@ if audio_file is not None:
                         language_code
                     )
 
-                st.subheader("3. Grammar Correction")
+                st.subheader(
+                    "3. Grammar Correction"
+                )
+
                 st.markdown(correction)
 
-                # Existing grammar score
-                st.subheader("4. Grammar Score")
+                # ----------------------------------
+                # GRAMMAR SCORING
+                # ----------------------------------
+
+                st.subheader(
+                    "4. Grammar Score"
+                )
 
                 with st.spinner(
                     "Calculating estimated audio score..."
@@ -295,9 +368,12 @@ if audio_file is not None:
 
         except Exception as e:
 
-            st.error(f"Analysis failed: {e}")
+            st.error(
+                f"Analysis failed: {e}"
+            )
 
         finally:
 
             if temp_path is not None and temp_path.exists():
+
                 temp_path.unlink()
